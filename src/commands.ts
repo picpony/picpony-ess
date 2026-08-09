@@ -42,7 +42,7 @@ export function registerCommands(ctx: Context, service: PicponyService) {
       await sendCard(session, base64)
     })
 
-  ctx.command('notice', '获取最新公告')
+  ctx.command('notice', '获取网站最新公告')
     .action(async ({ session }) => {
       if (!service.isLogin) return 'Token 或 Cookie 未配置，请先完成配置'
 
@@ -68,7 +68,7 @@ export function registerCommands(ctx: Context, service: PicponyService) {
     .action(async ({ session }) => {
       const cmds = [
         { name: 'code', description: '获取开发者密码' },
-        { name: 'notice', description: '获取最新公告' },
+        { name: 'notice', description: '获取网站最新公告' },
         { name: 'rank', description: '查看标签翻译贡献排行榜' },
       ]
       const base64 = await service.renderHelpCard(cmds)
