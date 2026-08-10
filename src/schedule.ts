@@ -1,4 +1,4 @@
-import { Context, Logger } from 'koishi'
+import { Context, h, Logger } from 'koishi'
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs'
 import { resolve, dirname } from 'path'
 import type { Config } from './types'
@@ -25,10 +25,10 @@ export function scheduleDaily(ctx: Context, service: PicponyService, config: Con
         return
       }
       const base64 = await service.renderPasswordCard(result.password!)
-      const imgMsg = [{ type: 'image', data: { file: `base64://${base64}` } }]
-      const bot = ctx.bots[0] as any
+      const image = h.image(`data:image/png;base64,${base64}`)
+      const bot = ctx.bots[0]
       if (bot) {
-        await bot.internal.sendGroupMsg(config.scheduleTargetGroup, imgMsg)
+        await bot.sendMessage(config.scheduleTargetGroup, image)
         logger.info(`定时推送成功 → 群 ${config.scheduleTargetGroup}`)
       }
     } catch (err: any) {
@@ -66,10 +66,10 @@ export function startAnnouncePolling(ctx: Context, service: PicponyService, conf
         writeVersion(version)
         if (prev) {
           const base64 = await service.renderAnnouncementCard(result.announcement)
-          const imgMsg = [{ type: 'image', data: { file: `base64://${base64}` } }]
-          const bot = ctx.bots[0] as any
+          const image = h.image(`data:image/png;base64,${base64}`)
+          const bot = ctx.bots[0]
           if (bot) {
-            await bot.internal.sendGroupMsg(config.announceTargetGroup, imgMsg)
+            await bot.sendMessage(config.announceTargetGroup, image)
             logger.info(`公告推送成功: ${version} → 群 ${config.announceTargetGroup}`)
           }
         } else {

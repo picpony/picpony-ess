@@ -1,13 +1,8 @@
-import { Context } from 'koishi'
+import { Context, h, Session } from 'koishi'
 import { PicponyService } from './service'
 
-function sendCard(session: any, base64: string) {
-  const bot = session?.bot
-  const imgMsg = [{ type: 'image', data: { file: `base64://${base64}` } }]
-  if (session?.isDirect) {
-    return bot?.internal?.sendPrivateMsg(session.userId, imgMsg)
-  }
-  return bot?.internal?.sendGroupMsg(session.channelId, imgMsg)
+function sendCard(session: Session, base64: string) {
+  return session.send(h.image(`data:image/png;base64,${base64}`))
 }
 
 export function registerCommands(ctx: Context, service: PicponyService) {
