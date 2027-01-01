@@ -9,7 +9,6 @@ import type {
 import { PicponyService } from './service'
 import {
   cleanDescription,
-  extractImageIdFromPath,
   formatBytes,
   formatDateYmd,
   formatDuration,
@@ -26,15 +25,12 @@ const MAX_ARTISTS_DISPLAY = 6
 const MAX_OCS_DISPLAY = 6
 const MAX_CHARACTERS_DISPLAY = 6
 
-const IMAGE_WORKER_BASE = 'https://147052.xyz/?url='
-const IMAGE_CDN_BASE = 'https://wsrv.nl/?url='
-
 /**
  * 匹配形如 https://picpony.top/s/xxx 或 https://sub.picpony.top/s/xxx 的分享链接。
  * 后端 share_links.rs::valid_token 规定 share_id 为 16-64 位 base64url 字符。
  */
 const SHARE_LINK_RE =
-  /https?:\/\/((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*picpony\.top)\/s\/([A-Za-z0-9_-]{16,64})(?![A-Za-z0-9_-]|\/[A-Za-z0-9._~%-])/gi
+  /https?:\/\/(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*picpony\.top\/s\/([A-Za-z0-9_-]{16,64})(?![A-Za-z0-9_-]|\/[A-Za-z0-9._~%-])/gi
 
 const RATING_META: Record<string, { label: string; rank: number; tone: string }> = {
   safe: { label: '安全', rank: 0, tone: 'green' },
@@ -111,7 +107,6 @@ const LOW_SIGNAL_TAGS = new Set([
 
 export interface MatchedShareLink {
   rawUrl: string
-  host: string
   shareId: string
 }
 
@@ -124,11 +119,10 @@ export function extractShareLinksFromText(text: string): MatchedShareLink[] {
   let match: RegExpExecArray | null
   while ((match = SHARE_LINK_RE.exec(text)) !== null) {
     const rawUrl = match[0]
-    const host = match[1].toLowerCase()
-    const shareId = match[2]
+    const shareId = match[1]
     if (seen.has(shareId)) continue
     seen.add(shareId)
-    results.push({ rawUrl, host, shareId })
+    results.push({ rawUrl, shareId })
     if (results.length >= MAX_LINKS_PER_MESSAGE) break
   }
   return results
@@ -191,58 +185,36 @@ function isRasterOrGifUrl(url: string): boolean {
   return !clean.endsWith('.webm') && !clean.endsWith('.mp4') && !clean.endsWith('.svg')
 }
 
-function expandDerpiUrl(rawUrl: string, allowWsrv: boolean): string[] {
-  const encoded = encodeURIComponent(rawUrl)
-  if (allowWsrv) {
-    return [`${IMAGE_WORKER_BASE}${encoded}`, `${IMAGE_CDN_BASE}${encoded}`, rawUrl]
-  }
-  return [`${IMAGE_WORKER_BASE}${encoded}`, rawUrl]
-}
-
 export function buildImageDownloadCandidates(
   link: ShareLinkInfo,
   image: DerpiImageInfo | null,
-  shareApiBase: string,
+  baseUrl: string,
 ): { urls: string[]; format: string; isVideo: boolean; isGif: boolean } {
-  const { format, isVideo, isGif } = detectMediaType(image)
-  const previewCandidates: string[] = []
-  if (link.preview_image_url) {
-    previewCandidates.push(link.preview_image_url)
-    previewCandidates.push(`${shareApiBase}/share-links/${encodeURIComponent(link.share_id)}/preview-image`)
-  }
+  const media = detectMediaType(image)
+  if (previewRestriction(link)) return { urls: [], ...media }
 
-  const urls: string[] = []
+  // 预览仅从配置的 API 读取，不向消息里的主机或任意预览地址发请求。
+  const preview = `${baseUrl}/share-links/${encodeURIComponent(link.share_id)}/preview-image`
   const reps = image?.representations
-
-  if (isVideo) {
-    // 视频优先使用后端已缓存的 GIF 缩略图，其次按 Derpicdn 规则派生 thumb*.gif
-    urls.push(...previewCandidates)
+  const urls: string[] = []
+  if (media.isVideo) {
+    urls.push(preview)
     for (const raw of [reps?.thumb, reps?.thumb_small, reps?.thumb_tiny]) {
-      const gifUrl = rewriteDerpiWebmThumbToGif(raw)
-      if (gifUrl) urls.push(...expandDerpiUrl(gifUrl, false))
+      const gif = rewriteDerpiWebmThumbToGif(raw)
+      if (gif) urls.push(gif)
     }
-  } else if (isGif) {
-    // 动图跳过 wsrv.nl（默认会抽帧成静态图），优先中等尺寸兼顾清晰度与体积
-    for (const raw of [reps?.medium, reps?.small, reps?.thumb, reps?.large, reps?.full]) {
-      const normalized = normalizeDerpiUrl(raw)
-      if (normalized && isRasterOrGifUrl(normalized)) {
-        urls.push(...expandDerpiUrl(normalized, false))
-      }
-    }
-    urls.push(...previewCandidates)
-  } else if (image) {
-    for (const raw of [reps?.large, reps?.medium, reps?.small, reps?.thumb, reps?.full, image.view_url]) {
-      const normalized = normalizeDerpiUrl(raw)
-      if (normalized && isRasterOrGifUrl(normalized)) {
-        urls.push(...expandDerpiUrl(normalized, true))
-      }
-    }
-    urls.push(...previewCandidates)
   } else {
-    urls.push(...previewCandidates)
+    const candidates = media.isGif
+      ? [reps?.medium, reps?.small, reps?.thumb, reps?.large, reps?.full]
+      : [reps?.large, reps?.medium, reps?.small, reps?.thumb, reps?.full, image?.view_url]
+    for (const raw of candidates) {
+      const url = normalizeDerpiUrl(raw)
+      if (url && isRasterOrGifUrl(url)) urls.push(url)
+    }
+    urls.push(preview)
   }
 
-  return { urls: [...new Set(urls)], format, isVideo, isGif }
+  return { urls: [...new Set(urls)], ...media }
 }
 
 function pickSourceUrl(image: DerpiImageInfo | null): string | null {
@@ -297,17 +269,18 @@ function classifyTags(
       continue
     }
 
-    if (lower.startsWith('artist:')) {
-      const name = tag.slice(7).trim()
+    const key = tagTranslationKey(tag)
+    if (/^artist[:：]/.test(lower) || categories[key] === 'artist') {
+      const name = tag.replace(/^artist[:：]/i, '').trim()
       if (name && !seenArtists.has(name.toLowerCase())) {
         seenArtists.add(name.toLowerCase())
-        artists.push(name)
+        artists.push(translate(tag, name))
       }
       continue
     }
 
-    if (lower.startsWith('oc:')) {
-      const name = tag.slice(3).trim()
+    if (/^oc[:：]/.test(lower) || categories[key] === 'oc') {
+      const name = tag.replace(/^oc[:：]/i, '').trim()
       if (name && !seenOcs.has(name.toLowerCase())) {
         seenOcs.add(name.toLowerCase())
         ocs.push(translate(tag, name))
@@ -315,11 +288,10 @@ function classifyTags(
       continue
     }
 
-    const key = tagTranslationKey(tag)
     const isChar =
       lower.startsWith('character:') ||
       categories[key] === 'character' ||
-      KNOWN_CHARACTERS.has(lower)
+      (!categories[key] && KNOWN_CHARACTERS.has(lower))
 
     if (isChar) {
       const fallback = lower.startsWith('character:') ? tag.slice(10).trim() : tag
@@ -384,7 +356,7 @@ export function buildShareViewModel(params: {
     maxTags,
   } = params
 
-  const targetUrl = link.target_url || `https://picpony.top/pic/${imageId}`
+  const targetUrl = link.target_url
   const grouped = classifyTags(image?.tags || [], translations, categories, maxTags)
 
   const durationText = isVideo && image?.duration ? formatDuration(image.duration) : ''
@@ -463,7 +435,7 @@ export function buildShareViewModel(params: {
 
   if (isVideo) {
     lines.push(`观看完整视频：${targetUrl}`)
-  } else if (blockedReason || !image) {
+  } else if (blockedReason || !downloadedImage) {
     lines.push(`查看链接：${targetUrl}`)
   }
 
@@ -497,80 +469,43 @@ export function buildShareViewModel(params: {
   return { text: lines.join('\n'), card }
 }
 
+function previewRestriction(link: ShareLinkInfo): string | null {
+  if (link.preview_status === 'blocked') return link.description || '此内容不提供外部缩略图预览，请在 PicPony 内查看。'
+  if (link.preview_status === 'expired') return '分享预览已过期，请在 PicPony 内查看。'
+  if (link.preview_status !== 'cached' || !link.preview_image_url) return '分享预览暂不可用，请在 PicPony 内查看。'
+  return null
+}
+
 async function processOneShareLink(
   session: Session,
   service: PicponyService,
   config: Config,
   matched: MatchedShareLink,
 ) {
-  const link = await service.resolveShareLink(matched.shareId, matched.host)
-  if (!link) {
-    logger.debug(`分享链接未找到或无法解析: ${matched.rawUrl}`)
-    return
+  const link = await service.resolveShareLink(matched.shareId)
+  if (!link || link.share_type !== 'image') return
+  const imageId = link.image_id
+  if (imageId == null || !Number.isSafeInteger(imageId) || imageId <= 0) return
+
+  // 未通过站点预览检查时，不能绕过站点向图库查询。
+  let blockedReason = previewRestriction(link)
+  const image = blockedReason ? null : await service.getDerpiImage(imageId)
+  const blocked = new Set((config.shareBlockedTags || []).map(tag => tag.trim().toLowerCase()).filter(Boolean))
+  if (!blockedReason && !image?.tags.length && blocked.size) {
+    blockedReason = '无法核实过滤标签，已隐藏图片预览。'
   }
-
-  const imageId =
-    typeof link.image_id === 'number' && Number.isSafeInteger(link.image_id) && link.image_id > 0
-      ? link.image_id
-      : extractImageIdFromPath(link.target_path)
-
-  // 非图片分享链接（如收藏夹/帖子/搜索页）静默跳过
-  if (!imageId) {
-    logger.debug(`非图片分享链接，已跳过: ${matched.rawUrl} (type=${link.share_type})`)
-    return
-  }
-
-  // 严格遵循后端预览安全策略：被全局屏蔽、限制级(explicit)或私密收藏的图片不拉取也不发送外部预览
-  if (link.preview_status === 'blocked') {
-    const blockedReason = link.description || '此内容不提供外部缩略图预览，请在 PicPony 内查看。'
-    const { text, card } = buildShareViewModel({
-      link,
-      imageId,
-      image: null,
-      translations: {},
-      categories: {},
-      downloadedImage: null,
-      blockedReason,
-      format: '',
-      isVideo: false,
-      isGif: false,
-      maxTags: config.shareMaxTags ?? 10,
-    })
-    await sendShareResult(session, service, config, text, card, null)
-    return
-  }
-
-  const image = await service.getDerpiImage(imageId, matched.host)
-
-  // 检查配置的敏感/过滤标签（防误发 NSFW/违规图）
-  const blockedTagSet = new Set(
-    (config.shareBlockedTags || []).map((t) => t.trim().toLowerCase()).filter(Boolean),
-  )
-  const hitBlockedTags: string[] = []
-  if (image?.tags && blockedTagSet.size > 0) {
-    for (const rawTag of image.tags) {
-      const lower = rawTag.trim().toLowerCase()
-      if (blockedTagSet.has(lower) && !hitBlockedTags.includes(lower)) {
-        hitBlockedTags.push(lower)
-      }
+  if (image) {
+    const tags = [...image.tags, image.safety || ''].map(tag => tag.trim().toLowerCase())
+    const hits = [...new Set(tags.filter(tag => tag === 'explicit' || blocked.has(tag)))]
+    if (hits.length) {
+      blockedReason = `包含已过滤标签（${hits.map(t => RATING_META[t]?.label || t).join('、')}），已隐藏图片预览`
     }
   }
 
-  const blockedReason =
-    hitBlockedTags.length > 0
-      ? `包含已过滤标签（${hitBlockedTags.map((t) => RATING_META[t]?.label || t).join('、')}），已隐藏图片预览`
-      : null
-
-  const { urls: imageCandidates, format, isVideo, isGif } = buildImageDownloadCandidates(
-    link,
-    image,
-    service.shareApiBase,
-  )
-
-  // 并行拉取标签中文翻译与图片字节，缩短响应延迟
+  const { urls, format, isVideo, isGif } = buildImageDownloadCandidates(link, image, service.baseUrl)
   const [translationRes, downloadedImage] = await Promise.all([
-    image?.tags?.length ? service.getTagTranslations(image.tags, matched.host) : Promise.resolve({ translations: {}, categories: {} }),
-    blockedReason ? Promise.resolve(null) : service.downloadImageBuffer(imageCandidates),
+    service.getTagTranslations(image?.tags || []),
+    blockedReason ? null : service.downloadImageBuffer(urls),
   ])
 
   const { text, card } = buildShareViewModel({
@@ -614,7 +549,7 @@ async function sendShareResult(
     const dataUri = `data:${downloadedImage.mime};base64,${downloadedImage.buffer.toString('base64')}`
     await session.send([h.image(dataUri), h.text(`\n${text}`)])
   } else {
-    await session.send(text)
+    await session.send(h.text(text))
   }
 }
 

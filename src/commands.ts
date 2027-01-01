@@ -1,72 +1,87 @@
-import { Context, h, Session } from 'koishi'
-import { PicponyService } from './service'
+import { Context, h } from 'koishi'
+import { ApiError } from './api'
+import type { PicponyService } from './service'
+import type { Announcement } from './types'
+import { formatDateYmd } from './utils'
 
-function sendCard(session: Session, base64: string) {
-  return session.send(h.image(`data:image/png;base64,${base64}`))
+const CODE_AUTHORITY = 3
+
+function card(base64: string) {
+  return h.image(`data:image/png;base64,${base64}`)
+}
+
+export async function passwordMessage(service: PicponyService) {
+  if (!service.puppeteer) throw new ApiError('需启用 Puppeteer 后才能发送维护码卡片')
+  const password = await service.getDeveloperPassword()
+  return card(await service.renderPasswordCard(password))
+}
+
+export async function announcementMessage(service: PicponyService, ann: Announcement) {
+  if (service.puppeteer) return card(await service.renderAnnouncementCard(ann))
+  return h.text(`${ann.title} · ${ann.version}（${formatDateYmd(ann.created_at)}）\n${ann.content}`)
+}
+
+function reply(make: () => Promise<h>) {
+  return async () => {
+    try {
+      return await make()
+    } catch (err) {
+      return h.text(err instanceof ApiError ? `请求失败：${err.message}` : '生成卡片失败，请检查 Puppeteer 服务')
+    }
+  }
 }
 
 export function registerCommands(ctx: Context, service: PicponyService) {
-  ctx.command('ppstatus', '查看PP站登录状态与用户信息')
-    .action(async ({ session }) => {
-      if (!service.isLogin) return 'Token 或 Cookie 未配置，请在插件配置中完整填入'
-
-      const result = await service.getUser()
-      if (!result.success || !result.user) return `请求失败: ${result.error || '未知错误'}`
-
-      const u = result.user
-      const lines = [
-        `头像: ${service.assetBase}/${u.avatar}`,
+  ctx.command('ppstatus', '查看 PicPony 登录状态与用户信息')
+    .action(reply(async () => {
+      const u = await service.getUser()
+      return h.text([
+        `头像: ${service.avatarUrl(u.avatar) || '(未设置)'}`,
         `用户名: ${u.username}`,
         `UID: ${u.id}`,
         `角色: ${u.role}`,
-        `性别: ${u.gender}`,
-        `种族: ${u.race}`,
+        `性别: ${u.gender || '(未设置)'}`,
+        `种族: ${u.race || '(未设置)'}`,
         `简介: ${u.bio || '(空)'}`,
-      ]
-      return lines.join('\n')
-    })
+      ].join('\n'))
+    }))
 
-  ctx.command('code', '获取开发者密码')
-    .action(async ({ session }) => {
-      if (!service.isLogin) return 'Token 或 Cookie 未配置，请先完成配置'
-
-      const result = await service.getDeveloperPassword()
-      if (!result.success) return `获取失败: ${result.error || '未知错误'}`
-
-      const base64 = await service.renderPasswordCard(result.password!)
-      await sendCard(session, base64)
+  const showPassword = reply(() => passwordMessage(service))
+  ctx.command('code', '获取开发者维护码', { authority: CODE_AUTHORITY })
+    .userFields(['authority'])
+    .action(({ session }) => {
+      if (!session?.user) return '无法确认 Koishi 用户权限，未请求维护码。'
+      // Koishi 会沿用已注册同名命令的权限列表，维护码必须单独检查。
+      if (!(session.user.authority >= CODE_AUTHORITY)) return session.text('internal.low-authority')
+      return showPassword()
     })
 
   ctx.command('notice', '获取网站最新公告')
-    .action(async ({ session }) => {
-      if (!service.isLogin) return 'Token 或 Cookie 未配置，请先完成配置'
-
-      const result = await service.getAnnouncement()
-      if (!result.success || !result.announcement) return `获取失败: ${result.error || '未知错误'}`
-
-      const base64 = await service.renderAnnouncementCard(result.announcement)
-      await sendCard(session, base64)
-    })
+    .action(reply(async () => {
+      const ann = await service.getAnnouncement()
+      return ann ? announcementMessage(service, ann) : h.text('暂无公告')
+    }))
 
   ctx.command('rank', '查看标签翻译贡献排行榜')
-    .action(async ({ session }) => {
-      if (!service.isLogin) return 'Token 或 Cookie 未配置，请先完成配置'
+    .action(reply(async () => {
+      const stats = await service.getLeaderboard()
+      if (service.puppeteer) return card(await service.renderRankCard(stats))
+      return h.text([
+        '标签翻译贡献排行',
+        ...stats.leaderboard.map((entry, i) => `${i + 1}. ${entry.username} · ${entry.count}`),
+        `词库翻译进度：${stats.translated} / ${stats.total}`,
+      ].join('\n'))
+    }))
 
-      const result = await service.getLeaderboard()
-      if (!result.success || !result.entries) return `获取失败: ${result.error || '未知错误'}`
-
-      const base64 = await service.renderRankCard(result.entries, result.total ?? 0, result.translated ?? 0)
-      await sendCard(session, base64)
-    })
-
-  ctx.command('help', '显示 PicPonyEss 帮助信息')
-    .action(async ({ session }) => {
+  ctx.command('help', '显示 PicPony ESS 帮助信息')
+    .action(reply(async () => {
       const cmds = [
-        { name: 'code', description: '获取开发者密码' },
+        { name: 'ppstatus', description: '查看登录状态与用户信息' },
+        { name: 'code', description: '获取开发者维护码（管理员）' },
         { name: 'notice', description: '获取网站最新公告' },
         { name: 'rank', description: '查看标签翻译贡献排行榜' },
       ]
-      const base64 = await service.renderHelpCard(cmds)
-      await sendCard(session, base64)
-    })
+      if (service.puppeteer) return card(await service.renderHelpCard(cmds))
+      return h.text(cmds.map(cmd => `${cmd.name} · ${cmd.description}`).join('\n'))
+    }))
 }

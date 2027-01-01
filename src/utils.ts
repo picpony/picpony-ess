@@ -1,19 +1,3 @@
-import { Session } from 'koishi'
-import type { ShareLinkInfo } from './types'
-
-export function parseBadges(raw: string): { name: string; color: string }[] {
-  try {
-    return JSON.parse(raw) || []
-  } catch {
-    return []
-  }
-}
-
-export function isGroupAdmin(session?: Session): boolean {
-  const role = (session?.event as any)?.sender?.role || ''
-  return role === 'owner' || role === 'admin'
-}
-
 export function escapeHtml(raw: string): string {
   return raw
     .replace(/&/g, '&amp;')
@@ -78,28 +62,6 @@ export function detectImageMime(buf: Buffer): string | null {
   return null
 }
 
-/** 匹配后端 share_links.rs::image_in_path：提取 /pic/{id} 或 /#q=id:{id} 中的图片 ID */
-export function extractImageIdFromPath(path: string | null | undefined): number | null {
-  if (!path) return null
-  let rawId: string | null = null
-  if (path.startsWith('/pic/')) {
-    rawId = path.slice(5).split(/[?#/]/, 1)[0] || null
-  } else {
-    const hashIdx = path.indexOf('#q=id:')
-    if (hashIdx !== -1) {
-      rawId = path.slice(hashIdx + 6).split(/[&#]/, 1)[0] || null
-    }
-  }
-  if (!rawId || !/^\d+$/.test(rawId)) return null
-  const id = Number(rawId)
-  return Number.isSafeInteger(id) && id > 0 ? id : null
-}
-
-export function isPicponyHost(host: string): boolean {
-  const lower = host.toLowerCase()
-  return lower === 'picpony.top' || lower.endsWith('.picpony.top')
-}
-
 export function normalizeDerpiUrl(raw: string | null | undefined): string | null {
   if (!raw) return null
   const trimmed = raw.trim()
@@ -115,7 +77,7 @@ export function normalizeDerpiUrl(raw: string | null | undefined): string | null
   } catch {
     return null
   }
-  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null
+  if (parsed.protocol !== 'https:' || parsed.port || parsed.username || parsed.password) return null
   const host = parsed.hostname.toLowerCase()
   const allowed =
     host === 'derpicdn.net' ||
@@ -150,10 +112,11 @@ export function rewriteDerpiWebmThumbToGif(rawUrl: string | null | undefined): s
   return parsed.href
 }
 
-/** 剥离命名空间前缀并小写，与前端 lib/tagTranslations.ts::tagTranslationKey 保持一致 */
-export function tagTranslationKey(tag: string): string {
-  const colon = tag.indexOf(':')
-  return (colon === -1 ? tag : tag.slice(colon + 1)).trim().toLowerCase()
+/** 画师和 OC 是独立词条，其他分类前缀不参与查译。 */
+export function tagTranslationKey(raw: string): string {
+  const tag = raw.trim().toLowerCase()
+  if (/^(?:artist|oc)[:：]/.test(tag)) return tag
+  return tag.slice(tag.indexOf(':') + 1).trim()
 }
 
 export function formatBytes(bytes: number): string {
@@ -233,61 +196,4 @@ export function cleanDescription(markup: string | null | undefined, max = 140): 
     return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : cleaned
   }
   return ''
-}
-
-function readMetaContent(html: string, attrName: string, attrValue: string): string | null {
-  const escaped = attrValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const re1 = new RegExp(`<meta[^>]*\\b${attrName}\\s*=\\s*["']${escaped}["'][^>]*\\bcontent\\s*=\\s*["']([^"']*)["'][^>]*>`, 'i')
-  const re2 = new RegExp(`<meta[^>]*\\bcontent\\s*=\\s*["']([^"']*)["'][^>]*\\b${attrName}\\s*=\\s*["']${escaped}["'][^>]*>`, 'i')
-  const match = re1.exec(html) || re2.exec(html)
-  return match ? decodeHtmlEntities(match[1].trim()) : null
-}
-
-/** 当 /api/v1/share-links/{id} 不可达时，降级解析 /s/{id} 返回的 OG 预览页 HTML */
-export function parseSharePreviewHtml(html: string, shareId: string, origin: string): ShareLinkInfo | null {
-  if (!html) return null
-  const refresh = readMetaContent(html, 'http-equiv', 'refresh')
-  const urlMatch = refresh?.match(/url\s*=\s*(.+)$/i)
-  const rawTarget = urlMatch ? urlMatch[1].trim() : null
-  if (!rawTarget) return null
-
-  let targetUrl: URL
-  try {
-    targetUrl = new URL(rawTarget, origin)
-  } catch {
-    return null
-  }
-  if (!isPicponyHost(targetUrl.hostname)) return null
-
-  const targetPath = `${targetUrl.pathname}${targetUrl.search}${targetUrl.hash}`
-  const imageId = extractImageIdFromPath(targetPath)
-  const title = readMetaContent(html, 'property', 'og:title') || readMetaContent(html, 'name', 'twitter:title') || 'PicPony 分享'
-  const description = readMetaContent(html, 'property', 'og:description') || readMetaContent(html, 'name', 'description') || ''
-  const ogImage = readMetaContent(html, 'property', 'og:image') || readMetaContent(html, 'name', 'twitter:image')
-
-  const isBlocked = description.includes('不提供外部缩略图预览')
-  let previewUrl: string | null = null
-  if (!isBlocked && ogImage && !ogImage.endsWith('/icon-512.png')) {
-    try {
-      const imgUrl = new URL(ogImage, origin)
-      if (imgUrl.protocol === 'https:' && isPicponyHost(imgUrl.hostname)) {
-        previewUrl = imgUrl.href
-      }
-    } catch {
-      previewUrl = null
-    }
-  }
-
-  return {
-    share_id: shareId,
-    url: `${origin}/s/${shareId}`,
-    share_type: imageId ? 'image' : 'generic',
-    image_id: imageId,
-    target_url: targetUrl.href,
-    target_path: targetPath,
-    title,
-    description,
-    preview_status: isBlocked ? 'blocked' : previewUrl ? 'cached' : 'unavailable',
-    preview_image_url: previewUrl,
-  }
 }

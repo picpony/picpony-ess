@@ -1,8 +1,10 @@
-import { Context, h, Logger } from 'koishi'
+import { Context, Logger } from 'koishi'
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs'
 import { resolve, dirname } from 'path'
 import type { Config } from './types'
-import { PicponyService } from './service'
+import type { PicponyService } from './service'
+import { ApiError } from './api'
+import { announcementMessage, passwordMessage } from './commands'
 
 const logger = new Logger('picpony-ess')
 
@@ -19,20 +21,12 @@ export function scheduleDaily(ctx: Context, service: PicponyService, config: Con
 
   const run = async () => {
     try {
-      const result = await service.getDeveloperPassword()
-      if (!result.success) {
-        logger.warn('定时推送失败:', result.error)
-        return
-      }
-      const base64 = await service.renderPasswordCard(result.password!)
-      const image = h.image(`data:image/png;base64,${base64}`)
       const bot = ctx.bots[0]
-      if (bot) {
-        await bot.sendMessage(config.scheduleTargetGroup, image)
-        logger.info(`定时推送成功 → 群 ${config.scheduleTargetGroup}`)
-      }
-    } catch (err: any) {
-      logger.error('定时推送异常:', err)
+      if (!bot) return
+      await bot.sendMessage(config.scheduleTargetGroup, await passwordMessage(service))
+      logger.info(`定时推送成功 → 群 ${config.scheduleTargetGroup}`)
+    } catch (err) {
+      logger.warn('维护码推送失败：%s', err instanceof ApiError ? err.message : '无法生成或发送卡片')
     }
   }
 
@@ -56,28 +50,29 @@ export function startAnnouncePolling(ctx: Context, service: PicponyService, conf
     writeFileSync(versionPath, v, 'utf-8')
   }
 
+  let checking = false
   const check = async () => {
+    if (checking) return
+    checking = true
     try {
-      const result = await service.getAnnouncement()
-      if (!result.success || !result.announcement) return
-      const { version } = result.announcement
+      const announcement = await service.getAnnouncement()
+      if (!announcement) return
+      const version = announcement.version.trim()
       const prev = readVersion()
-      if (version && version !== prev) {
-        writeVersion(version)
-        if (prev) {
-          const base64 = await service.renderAnnouncementCard(result.announcement)
-          const image = h.image(`data:image/png;base64,${base64}`)
-          const bot = ctx.bots[0]
-          if (bot) {
-            await bot.sendMessage(config.announceTargetGroup, image)
-            logger.info(`公告推送成功: ${version} → 群 ${config.announceTargetGroup}`)
-          }
-        } else {
-          logger.info(`公告版本初始化: ${version}`)
-        }
+      if (!version || version === prev) return
+      if (prev) {
+        const bot = ctx.bots[0]
+        if (!bot) return
+        await bot.sendMessage(config.announceTargetGroup, await announcementMessage(service, announcement))
+        logger.info(`公告推送成功: ${version} → 群 ${config.announceTargetGroup}`)
+      } else {
+        logger.info(`公告版本初始化: ${version}`)
       }
-    } catch (err: any) {
-      logger.error('公告检测异常:', err)
+      writeVersion(version)
+    } catch (err) {
+      logger.warn('公告检测失败：%s', err instanceof ApiError ? err.message : '无法处理或发送公告')
+    } finally {
+      checking = false
     }
   }
 
