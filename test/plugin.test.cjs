@@ -183,9 +183,19 @@ const link = {
   preview_image_url: `https://picpony.top/api/v1/share-links/${shareId}/preview-image`,
 }
 
-function sendLink(service, config) {
+const relay = 'GET /api/relay?url=' + encodeURIComponent('https://derpibooru.org/api/v1/json/images/99')
+const lookup = 'POST /api/v1/dictionary/translations'
+
+function sendLink(service, config, count = 1) {
   return new Promise(resolve => {
-    const session = { content: `https://dev.picpony.top/s/${shareId}`, send: resolve }
+    const messages = []
+    const session = {
+      content: `https://dev.picpony.top/s/${shareId}`,
+      send(message) {
+        messages.push(message)
+        if (messages.length === count) resolve(messages)
+      },
+    }
     registerShareParser({ middleware: handler => handler(session, () => {}) }, service, config)
   })
 }
@@ -193,8 +203,6 @@ function sendLink(service, config) {
 test('分享、图库、查译、预览和公开命令均不转发登录凭据，译名保留 OC 和画师身份', { timeout: 5000 }, async t => {
   const png = Buffer.alloc(80)
   png.set([137, 80, 78, 71, 13, 10, 26, 10])
-  const relay = 'GET /api/relay?url=' + encodeURIComponent('https://derpibooru.org/api/v1/json/images/99')
-  const lookup = 'POST /api/v1/dictionary/translations'
   const image = { id: 99, tags: ['safe', 'artist:Sample', 'oc:Sample', 'character:Sample', 'SAMPLE'], format: 'png' }
   const routes = {
     [linkPath]: [200, link],
@@ -208,7 +216,7 @@ test('分享、图库、查译、预览和公开命令均不转发登录凭据�
     'GET /api/v1/announcements/latest': [200, { announcement }],
   }
   const { service, config, run, requests } = await setup(t, routes, { ...session, csrfToken: csrf })
-  const [art, text] = await sendLink(service, config)
+  const [[art, text]] = await sendLink(service, config)
   assert.equal(art.type, 'img')
   for (const label of ['画师：画师名', 'OC：原创名', '角色：角色名']) assert.ok(text.attrs.content.includes(label))
   assert.deepEqual(requests.find(r => r.key === lookup).body, { tags: ['safe', 'artist:sample', 'oc:sample', 'sample'] })
@@ -218,8 +226,65 @@ test('分享、图库、查译、预览和公开命令均不转发登录凭据�
   assertAnonymous(requests)
   image.tags.push('questionable')
   requests.length = 0
-  assert.match(String(await sendLink(service, config)), /已隐藏图片预览/)
+  const [filtered] = await sendLink(service, config)
+  assert.match(String(filtered), /已隐藏图片预览/)
   assert.deepEqual(requests.map(r => r.key), [linkPath, relay, lookup])
+})
+
+test('默认先发送原格式预览，再单独发送不含预览图的分享数据卡片', { timeout: 5000 }, async t => {
+  const gif = Buffer.alloc(80)
+  gif.write('GIF89a')
+  const card = Buffer.from('card')
+  const image = {
+    id: 99, format: 'gif', tags: ['safe', 'artist:Sample', 'sky'],
+    width: 640, height: 480, score: 12, upvotes: 14, downvotes: 2,
+  }
+  const routes = {
+    [linkPath]: [200, link],
+    [relay]: [200, { image }],
+    [lookup]: [200, { translations: { 'artist:sample': '甲&乙', sky: '天空' }, categories: {} }],
+    [`${linkPath}/preview-image`]: [200, gif],
+  }
+  const { service, config, requests } = await setup(t, routes)
+  assert.equal(config.shareRenderMode, 'card')
+  const rendered = []
+  service.puppeteer = { render: async html => { rendered.push(html); return card } }
+  const messages = await sendLink(service, config, 2)
+  assert.deepEqual(messages.map(m => m.type), ['img', 'img'])
+  assert.equal(messages[0].attrs.src, `data:image/gif;base64,${gif.toString('base64')}`)
+  assert.equal(messages[1].attrs.src, `data:image/png;base64,${card.toString('base64')}`)
+  assert.equal(rendered.length, 1)
+  assert.doesNotMatch(rendered[0], /<img\b|data:image\//)
+  for (const detail of ['PicPony #99', '动图 GIF', '甲&amp;乙', '天空', '评分 12', '640×480', link.target_url]) {
+    assert.ok(rendered[0].includes(detail), detail)
+  }
+
+  delete routes[`${linkPath}/preview-image`]
+  const [noPreview] = await sendLink(service, config)
+  assert.equal(noPreview.attrs.src, messages[1].attrs.src)
+  assert.ok(rendered[1].includes(link.target_url))
+
+  image.tags.push('questionable')
+  requests.length = 0
+  const [filtered] = await sendLink(service, config)
+  assert.equal(filtered.attrs.src, messages[1].attrs.src)
+  assert.match(rendered[2], /已隐藏图片预览/)
+  assert.deepEqual(requests.map(r => r.key), [linkPath, relay, lookup])
+})
+
+test('显式文本模式跳过渲染，卡片渲染失败仍回复图文', { timeout: 5000 }, async t => {
+  const { service, config } = await setup(t, {
+    [linkPath]: [200, link],
+    [relay]: [200, { image: { id: 99, tags: ['safe'] } }],
+  })
+  service.downloadImageBuffer = async () => ({ buffer: Buffer.from('preview'), mime: 'image/png' })
+  let attempts = 0
+  service.puppeteer = { render: async () => { attempts++; throw new Error('渲染失败') } }
+  const text = await sendLink(service, { ...config, shareRenderMode: 'text' })
+  assert.equal(attempts, 0)
+  assert.deepEqual(text[0].map(m => m.type), ['img', 'text'])
+  assert.deepEqual(await sendLink(service, config), text)
+  assert.equal(attempts, 1)
 })
 
 test('被屏蔽、已过期或不可用的预览不访问图库；无效和 404 短链不抓取网页', { timeout: 5000 }, async t => {
@@ -229,7 +294,7 @@ test('被屏蔽、已过期或不可用的预览不访问图库；无效和 404 
   assert.equal(await service.resolveShareLink(shareId), null)
   for (const preview_status of ['blocked', 'expired', 'unavailable']) {
     routes[linkPath] = [200, { ...link, preview_status, preview_image_url: null }]
-    const result = await sendLink(service, config)
+    const [result] = await sendLink(service, config)
     assert.equal(result.type, 'text')
     assert.ok(result.attrs.content.includes(link.target_url))
   }

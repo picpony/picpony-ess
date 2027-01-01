@@ -218,19 +218,16 @@ export class PicponyService {
   }
 
   async renderShareCard(card: ShareCardData): Promise<string> {
-    const ratingBadges = card.ratings
-      .map((r) => `<span class="badge tone-${escapeHtml(r.tone)}">${escapeHtml(r.label)}</span>`)
-      .join('')
-
-    let mediaBlock = ''
-    if (card.imageDataUri) {
-      const mediaBadge = card.mediaBadge
-        ? `<span class="media-badge">${escapeHtml(card.mediaBadge)}</span>`
-        : ''
-      mediaBlock = `<div class="media-wrap"><img class="artwork" src="${escapeHtml(card.imageDataUri)}" alt="PicPony #${card.imageId}" />${mediaBadge}</div>`
-    } else if (card.blockedReason) {
-      mediaBlock = `<div class="blocked-box">${escapeHtml(card.blockedReason)}</div>`
+    const badges = card.ratings.map((r) =>
+      `<span class="badge tone-${escapeHtml(r.tone)}">${escapeHtml(r.label)}</span>`
+    )
+    if (card.mediaBadge) {
+      badges.push(`<span class="badge media-badge">${escapeHtml(card.mediaBadge)}</span>`)
     }
+
+    const blockedBlock = card.blockedReason
+      ? `<div class="blocked-box">${escapeHtml(card.blockedReason)}</div>`
+      : ''
 
     const chipSections: string[] = []
     if (card.artists.length > 0) {
@@ -289,14 +286,12 @@ export class PicponyService {
     if (card.specs) footerLines.push(`<div class="meta-line">${escapeHtml(card.specs)}</div>`)
     if (card.uploaderLine) footerLines.push(`<div class="meta-line">${escapeHtml(card.uploaderLine)}</div>`)
     if (card.sourceUrl) footerLines.push(`<div class="meta-line source">来源：${escapeHtml(card.sourceUrl)}</div>`)
-    if (card.blockedReason || !card.imageDataUri || !card.specs) {
-      footerLines.push(`<div class="meta-line">链接：${escapeHtml(card.targetUrl)}</div>`)
-    }
+    footerLines.push(`<div class="meta-line">链接：${escapeHtml(card.targetUrl)}</div>`)
 
     return this.render('share', {
       imageId: String(card.imageId),
-      ratingBadges,
-      mediaBlock,
+      badges: badges.join(''),
+      blockedBlock,
       tagSections: chipSections.join(''),
       statsBlock,
       descriptionBlock,

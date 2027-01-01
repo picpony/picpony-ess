@@ -439,14 +439,9 @@ export function buildShareViewModel(params: {
     lines.push(`查看链接：${targetUrl}`)
   }
 
-  const imageDataUri = downloadedImage
-    ? `data:${downloadedImage.mime};base64,${downloadedImage.buffer.toString('base64')}`
-    : null
-
   const card: ShareCardData = {
     imageId,
     targetUrl,
-    imageDataUri,
     mediaBadge,
     blockedReason,
     ratings: grouped.ratings,
@@ -533,24 +528,22 @@ async function sendShareResult(
   card: ShareCardData,
   downloadedImage: DownloadedImage | null,
 ) {
-  if (config.shareRenderMode === 'card' && service.puppeteer) {
+  const preview = downloadedImage && h.image(downloadedImage.buffer, downloadedImage.mime)
+  if (config.shareRenderMode !== 'text' && service.puppeteer) {
+    let base64: string | undefined
     try {
-      const base64 = await service.renderShareCard(card)
-      if (base64) {
-        await session.send(h.image(`data:image/png;base64,${base64}`))
-        return
-      }
+      base64 = await service.renderShareCard(card)
     } catch (err: any) {
       logger.warn('分享卡片渲染失败，降级为图文模式:', err?.message || err)
     }
+    if (base64) {
+      if (preview) await session.send(preview)
+      await session.send(h.image(`data:image/png;base64,${base64}`))
+      return
+    }
   }
 
-  if (downloadedImage) {
-    const dataUri = `data:${downloadedImage.mime};base64,${downloadedImage.buffer.toString('base64')}`
-    await session.send([h.image(dataUri), h.text(`\n${text}`)])
-  } else {
-    await session.send(h.text(text))
-  }
+  await session.send(preview ? [preview, h.text(`\n${text}`)] : h.text(text))
 }
 
 export function registerShareParser(ctx: Context, service: PicponyService, config: Config) {
@@ -592,5 +585,5 @@ export function registerShareParser(ctx: Context, service: PicponyService, confi
     return next()
   })
 
-  logger.info(`分享链接自动解析已启用（模式: ${config.shareRenderMode || 'text'}）`)
+  logger.info(`分享链接自动解析已启用（模式: ${config.shareRenderMode ?? 'card'}）`)
 }

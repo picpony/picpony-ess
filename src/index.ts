@@ -48,10 +48,10 @@ export const Config: Schema<Cfg> = Schema.intersect([
       .default('https://picpony.top/api/relay')
       .description('Derpibooru 匿名 API 中继地址（留空则直连）'),
     shareRenderMode: Schema.union([
-      Schema.const('text' as const).description('原图 + 文本信息'),
-      Schema.const('card' as const).description('渲染信息卡片 (需 Puppeteer)'),
+      Schema.const('card' as const).description('先发预览图，再单独发送信息卡片（需 Puppeteer）'),
+      Schema.const('text' as const).description('预览图 + 文本信息'),
     ])
-      .default('text')
+      .default('card')
       .description('分享链接解析输出模式'),
     shareTargetGroups: Schema.array(Schema.string())
       .default([])

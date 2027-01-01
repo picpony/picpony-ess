@@ -87,7 +87,6 @@ export interface DownloadedImage {
 export interface ShareCardData {
   imageId: number
   targetUrl: string
-  imageDataUri: string | null
   mediaBadge: string | null
   blockedReason: string | null
   ratings: { tag: string; label: string; tone: string }[]
