@@ -20,7 +20,7 @@
 
 可在插件配置中开启**新公告推送**、指定解析分享的群聊、设置预览屏蔽标签。启用 Puppeteer 后，可将分享消息切换为卡片。
 
-## 登录与升级
+## 登录配置
 
 仅 `ppstatus`、`code` 和每日维护码推送需要登录。用浏览器开发者工具查看新站的同一登录会话：
 
@@ -28,5 +28,3 @@
 - `authBind`：只填 `auth_bind` Cookie 的值。`csrfToken` 可留空，插件会自动获取。
 
 `code` 需要 Koishi 权限 ≥ 3、新站管理员会话和 Puppeteer。维护码只应发往可信群聊。
-
-旧版升级时，将 `baseUrl` 重置为 `https://api.picpony.top/api/v1`，移除原有的 `cookie`、`shareApiBase` 和旧令牌。
