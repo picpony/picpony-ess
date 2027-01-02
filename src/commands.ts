@@ -4,7 +4,7 @@ import type { PicponyService } from './service'
 import type { Announcement } from './types'
 import { formatDateYmd } from './utils'
 
-const CODE_AUTHORITY = 3
+const DEFAULT_CODE_AUTHORITY = 3
 
 function card(base64: string) {
   return h.image(`data:image/png;base64,${base64}`)
@@ -47,12 +47,15 @@ export function registerCommands(ctx: Context, service: PicponyService) {
     }))
 
   const showPassword = reply(() => passwordMessage(service))
-  ctx.command('code', '获取开发者维护码', { authority: CODE_AUTHORITY })
+  // 新命令由 Koishi 按当前权限配置鉴权；同名命令会复用其他插件的权限，不能直接信任。
+  const sharedCode = !!ctx.$commander.get('code')
+  ctx.command('code', '获取开发者维护码', sharedCode ? {} : { authority: DEFAULT_CODE_AUTHORITY })
     .userFields(['authority'])
     .action(({ session }) => {
       if (!session?.user) return '无法确认 Koishi 用户权限，未请求维护码。'
-      // Koishi 会沿用已注册同名命令的权限列表，维护码必须单独检查。
-      if (!(session.user.authority >= CODE_AUTHORITY)) return session.text('internal.low-authority')
+      if (sharedCode && !(session.user.authority >= DEFAULT_CODE_AUTHORITY)) {
+        return session.text('internal.low-authority')
+      }
       return showPassword()
     })
 
@@ -77,7 +80,7 @@ export function registerCommands(ctx: Context, service: PicponyService) {
     .action(reply(async () => {
       const cmds = [
         { name: 'ppstatus', description: '查看登录状态与用户信息' },
-        { name: 'code', description: '获取开发者维护码（管理员）' },
+        { name: 'code', description: '获取开发者维护码' },
         { name: 'notice', description: '获取网站最新公告' },
         { name: 'rank', description: '查看标签翻译贡献排行榜' },
       ]

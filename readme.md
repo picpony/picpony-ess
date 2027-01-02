@@ -29,4 +29,6 @@
 - `token`：本地存储 `user_info` 中的 `token`。
 - `authBind`：只填 `auth_bind` Cookie 的值。`csrfToken` 可留空，插件会自动获取。
 
-`code` 需要 Koishi 权限 ≥ 3、新站管理员会话和 Puppeteer。维护码只应发往可信群聊。
+`code` 需要新站管理员会话和 Puppeteer。命令默认要求 Koishi 权限 ≥ 3，可在 Koishi 指令管理中调整 `code` 的「权限继承」。设为 `authority:1` 后，普通用户也能请求维护码，请仅在可信范围内开放。
+
+无法确认 Koishi 用户身份时不会请求维护码。若加载插件时已有同名 `code` 命令，为避免误用其他插件的权限，获取维护码仍额外要求权限 ≥ 3。

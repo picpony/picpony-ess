@@ -101,7 +101,7 @@ test('资料读取使用同一会话的 Bearer 和 auth_bind，按 v1 解析头�
   assert.equal(requests[0].body, null)
 })
 
-test('只有管理员可显式查看维护码；并发请求共用 CSRF，保留前导零', async t => {
+test('默认只有管理员可显式查看维护码；并发请求共用 CSRF，保留前导零', async t => {
   const { ctx, run, requests } = await setup(t, {
     [refresh]: [200, { csrf_token: csrf }],
     [reveal]: [200, { password: '01234567', generation: 3, ready: true }],
@@ -124,13 +124,31 @@ test('只有管理员可显式查看维护码；并发请求共用 CSRF，保留
   }
 })
 
-test('同名命令复用较低权限时，普通用户仍不能请求维护码', async t => {
-  const { service, run, requests } = await setup(t, {
+test('维护码遵从 Koishi 的命令权限调整，仍拒绝无用户身份的请求', async t => {
+  const { ctx, service, run, requests } = await setup(t, {
+    [reveal]: [200, { password: '01234567' }],
+  }, { ...session, csrfToken: csrf })
+  service.puppeteer = { render: async () => Buffer.from('card') }
+  const command = ctx.$commander.get('code')
+  assert.deepEqual(command.config.permissions, ['authority:3'])
+
+  command.config.permissions = ['authority:1']
+  assert.match(String(await run('code', 0)), /无法确认/)
+  assert.equal((await run('code', 1)).type, 'img')
+  command.config.permissions = ['authority:4']
+  assert.equal(await run('code', 3), 'internal.low-authority')
+  assert.equal((await run('code', 4)).type, 'img')
+  assert.deepEqual(requests.map(request => request.key), [reveal, reveal])
+})
+
+test('复用同名命令时保留其权限设置，普通用户仍不能请求维护码', async t => {
+  const { ctx, service, run, requests } = await setup(t, {
     [reveal]: [200, { password: '01234567' }],
   }, { ...session, csrfToken: csrf }, ctx => {
     ctx.command('code', '已有命令', { authority: 1 })
   })
   service.puppeteer = { render: async () => Buffer.from('card') }
+  assert.equal(ctx.$commander.get('code').config.authority, 1)
   assert.equal(await run('code', 2), 'internal.low-authority')
   assert.equal(requests.length, 0)
   assert.equal((await run('code', 3)).type, 'img')
